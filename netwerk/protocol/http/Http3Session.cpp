@@ -157,6 +157,7 @@ nsresult Http3Session::Init(nsHttpConnectionInfo* aConnInfo,
     ExtState(ExtendedConnectKind::ConnectUDP).mStatus = NEGOTIATING;
   }
 
+  mIsTunnel = aIsTunnel;
   mUseNSPRForIO =
       StaticPrefs::network_http_http3_use_nspr_for_io() || aIsTunnel;
 
@@ -676,6 +677,14 @@ nsresult Http3Session::ProcessEvents() {
         if (stream) {
           StreamReadyToWrite(stream);
           stream->SetBlockedByFlowControl(false);
+        }
+      } break;
+      case Http3Event::Tag::OutgoingDatagramSpaceAvailable: {
+        LOG(("Http3Session::ProcessEvents - OutgoingDatagramSpaceAvailable"));
+        for (const auto& stream : mTunnelStreams) {
+          if (Http3ConnectUDPStream* udp = stream->GetHttp3ConnectUDPStream()) {
+            udp->OnOutgoingDatagramSpaceAvailable();
+          }
         }
       } break;
       case Http3Event::Tag::Reset:
@@ -1250,6 +1259,9 @@ nsresult Http3Session::ProcessOutput(nsIUDPSocket* socket) {
 
           LOG(("Http3Session::ProcessOutput sending packet rv=%d osError=%d",
                static_cast<int32_t>(rv), NS_FAILED(rv) ? PR_GetOSError() : 0));
+          if (rv == NS_BASE_STREAM_WOULD_BLOCK && self->mIsTunnel) {
+            return rv;
+          }
           if (NS_FAILED(rv) && (rv != NS_BASE_STREAM_WOULD_BLOCK)) {
             if (rv == NS_ERROR_OUT_OF_MEMORY) {
               // NSPR maps ENOBUFS to PR_INSUFFICIENT_RESOURCES_ERROR, which
@@ -3332,15 +3344,15 @@ void Http3Session::
   }
 }
 
-void Http3Session::SendHTTPDatagram(uint64_t aStreamId,
-                                    nsTArray<uint8_t>& aData,
-                                    uint64_t aTrackingId) {
+nsresult Http3Session::SendHTTPDatagram(uint64_t aStreamId,
+                                        nsTArray<uint8_t>& aData,
+                                        uint64_t aTrackingId) {
   LOG(("Http3Session::SendHTTPDatagram %p length=%zu aTrackingId=%" PRIx64,
        this, aData.Length(), aTrackingId));
   // Connect-UDP (MASQUE) doesn't use WebTransport send groups or send order,
   // so pass 0 for both (0 = null sendGroup, 0 = default sendOrder).
-  (void)mHttp3Connection->ConnectUdpSendDatagram(aStreamId, aData, aTrackingId,
-                                                 0, 0);
+  return mHttp3Connection->ConnectUdpSendDatagram(aStreamId, aData, aTrackingId,
+                                                  0, 0);
 }
 
 void Http3Session::SetSendOrder(Http3StreamBase* aStream, int64_t aSendOrder) {

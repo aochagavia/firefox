@@ -78,6 +78,8 @@ class Http3ConnectUDPStream final : public Http3TunnelStreamBase,
   already_AddRefed<HttpConnectionUDP> CreateUDPConnection(
       nsIInterfaceRequestor* aCallbacks);
 
+  void OnOutgoingDatagramSpaceAvailable();
+
   void OnSessionClosed(bool aCleanly, uint32_t aStatus,
                        const nsACString& aReason);
 
@@ -87,15 +89,16 @@ class Http3ConnectUDPStream final : public Http3TunnelStreamBase,
 
   NetAddr mAddr;
   nsCOMPtr<nsIUDPSocketSyncListener> mSyncListener;
+  RefPtr<HttpConnectionUDP> mInnerUDPConn;
 
   uint64_t mByteReadCount{0};
   uint64_t mByteWriteCount{0};
 
   nsCOMPtr<nsIEventTarget> mTarget;
   mozilla::Queue<UniquePtr<UDPPayload>> mReceivedData;
-  mozilla::Queue<UniquePtr<UDPPayload>> mOutputData;
   uint64_t mTrackingId{1};
 
+  bool mDatagramSendingPaused{false};
   bool mIsTRRServiceChannel{false};
 };
 

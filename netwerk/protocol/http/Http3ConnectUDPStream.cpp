@@ -43,6 +43,7 @@ already_AddRefed<HttpConnectionUDP> Http3ConnectUDPStream::CreateUDPConnection(
     return nullptr;
   }
 
+  mInnerUDPConn = conn;
   return conn.forget();
 }
 
@@ -59,6 +60,7 @@ void Http3ConnectUDPStream::Close(nsresult aResult) {
     mTransaction = nullptr;
   }
 
+  mInnerUDPConn = nullptr;
   mSession = nullptr;
 }
 
@@ -79,13 +81,25 @@ bool Http3ConnectUDPStream::OnActivated() {
 }
 
 nsresult Http3ConnectUDPStream::OnProcessDatagram() {
-  LOG(("Http3ConnectUDPStream::OnProcessDatagram %p", this));
-
-  while (!mOutputData.IsEmpty()) {
-    nsTArray<uint8_t> data = mOutputData.Pop()->TakeData();
-    mSession->SendHTTPDatagram(mStreamId, data, mTrackingId++);
-  }
+  // This is a no-op because datagrams are processed right when they become
+  // available (neqo has its own buffering, no need to add _another_ buffer
+  // in Http3ConnectUDPStream).
   return NS_OK;
+}
+
+void Http3ConnectUDPStream::OnOutgoingDatagramSpaceAvailable() {
+  LOG(("Http3ConnectUDPStream::OnOutgoingDatagramSpaceAvailable %p", this));
+  if (!mDatagramSendingPaused) {
+    return;
+  }
+  mDatagramSendingPaused = false;
+
+  if (mInnerUDPConn && NS_FAILED(mInnerUDPConn->ResumeSend())) {
+    LOG(
+        ("Http3ConnectUDPStream::OnOutgoingDatagramSpaceAvailable %p "
+         "ResumeSend failed",
+         this));
+  }
 }
 
 nsresult Http3ConnectUDPStream::TryActivating() {
@@ -221,13 +235,24 @@ NS_IMETHODIMP Http3ConnectUDPStream::SendWithAddress(
   if (mSendState != PROCESSING_DATAGRAM) {
     return NS_ERROR_NOT_AVAILABLE;
   }
+  if (mDatagramSendingPaused) {
+    return NS_BASE_STREAM_WOULD_BLOCK;
+  }
 
   nsTArray<uint8_t> datagram;
   datagram.AppendElements(data, length);
-  mOutputData.Push(std::make_unique<UDPPayload>(std::move(datagram)));
+  nsresult rv = mSession->SendHTTPDatagram(mStreamId, datagram, mTrackingId++);
+  if (rv == NS_BASE_STREAM_WOULD_BLOCK) {
+    mDatagramSendingPaused = true;
+    return rv;
+  }
   mByteWriteCount += length;
   mSession->StreamHasDataToWrite(this);
-  return NS_OK;
+  if (rv == NS_SUCCESS_SENDING_PAUSED) {
+    mDatagramSendingPaused = true;
+    return NS_OK;
+  }
+  return rv;
 }
 
 NS_IMETHODIMP Http3ConnectUDPStream::SendBinaryStream(const nsACString& host,

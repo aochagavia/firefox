@@ -48,6 +48,7 @@ use nserror::{
     NS_ERROR_INVALID_ARG, NS_ERROR_NET_HTTP3_PROTOCOL_ERROR, NS_ERROR_NET_INTERRUPT,
     NS_ERROR_NET_RESET, NS_ERROR_NET_TIMEOUT, NS_ERROR_NOT_AVAILABLE, NS_ERROR_NOT_CONNECTED,
     NS_ERROR_OUT_OF_MEMORY, NS_ERROR_SOCKET_ADDRESS_IN_USE, NS_ERROR_UNEXPECTED, NS_OK,
+    NS_SUCCESS_SENDING_PAUSED,
 };
 use nss_rs::{cert::CertificateCompressor, init, PRErrorCode};
 use nsstring::{nsACString, nsCString};
@@ -1325,49 +1326,56 @@ pub extern "C" fn neqo_http3conn_process_output_and_send_use_nspr_for_io(
     assert!(conn.socket.is_none(), "NSPR IO path");
 
     loop {
-        match conn.conn.process_output(Instant::now()) {
-            Output::Datagram(dg) => {
-                let Ok(len) = u32::try_from(dg.len()) else {
-                    return NS_ERROR_UNEXPECTED;
-                };
-                let rv = match dg.destination().ip() {
-                    IpAddr::V4(v4) => send_func(
-                        context,
-                        AF_INET_U16,
-                        v4.octets().as_ptr(),
-                        dg.destination().port(),
-                        dg.as_ptr(),
-                        len,
-                    ),
-                    IpAddr::V6(v6) => send_func(
-                        context,
-                        AF_INET6_U16,
-                        v6.octets().as_ptr(),
-                        dg.destination().port(),
-                        dg.as_ptr(),
-                        len,
-                    ),
-                };
-                if rv != NS_OK {
-                    return rv;
+        let dg = match conn.buffered_outbound_datagram.take() {
+            Some(dg) => dg,
+            None => match conn.conn.process_output(Instant::now()) {
+                Output::Datagram(dg) => datagram::Batch::from(dg),
+                Output::Callback(to) => {
+                    let timeout = if to.is_zero() {
+                        Duration::from_millis(1)
+                    } else {
+                        to
+                    };
+                    let Ok(timeout) = u64::try_from(timeout.as_millis()) else {
+                        return NS_ERROR_UNEXPECTED;
+                    };
+                    set_timer_func(context, timeout);
+                    break;
                 }
-            }
-            Output::Callback(to) => {
-                let timeout = if to.is_zero() {
-                    Duration::from_millis(1)
-                } else {
-                    to
-                };
-                let Ok(timeout) = u64::try_from(timeout.as_millis()) else {
-                    return NS_ERROR_UNEXPECTED;
-                };
-                set_timer_func(context, timeout);
-                break;
-            }
-            Output::None => {
-                set_timer_func(context, u64::MAX);
-                break;
-            }
+                Output::None => {
+                    set_timer_func(context, u64::MAX);
+                    break;
+                }
+            },
+        };
+
+        let Ok(len) = u32::try_from(dg.data().len()) else {
+            return NS_ERROR_UNEXPECTED;
+        };
+        let rv = match dg.destination().ip() {
+            IpAddr::V4(v4) => send_func(
+                context,
+                AF_INET_U16,
+                v4.octets().as_ptr(),
+                dg.destination().port(),
+                dg.data().as_ptr(),
+                len,
+            ),
+            IpAddr::V6(v6) => send_func(
+                context,
+                AF_INET6_U16,
+                v6.octets().as_ptr(),
+                dg.destination().port(),
+                dg.data().as_ptr(),
+                len,
+            ),
+        };
+        if rv == NS_BASE_STREAM_WOULD_BLOCK {
+            conn.buffered_outbound_datagram = Some(dg);
+            return rv;
+        }
+        if rv != NS_OK {
+            return rv;
         }
     }
     NS_OK
@@ -2201,6 +2209,8 @@ pub enum Http3Event {
         expire_in: u64, // microseconds
     },
     EchFallbackAuthenticationNeeded,
+    /// The outgoing QUIC datagram queue has space again after having been full.
+    OutgoingDatagramSpaceAvailable,
     WebTransport(WebTransportEventExternal),
     ConnectUdp(ConnectUdpEventExternal),
     NoEvent,
@@ -2252,7 +2262,9 @@ pub extern "C" fn neqo_http3conn_event(
             Http3ClientEvent::DataWritable { stream_id } => Http3Event::DataWritable {
                 stream_id: stream_id.as_u64(),
             },
-            Http3ClientEvent::OutgoingDatagramSpaceAvailable => Http3Event::NoEvent,
+            Http3ClientEvent::OutgoingDatagramSpaceAvailable => {
+                Http3Event::OutgoingDatagramSpaceAvailable
+            }
             Http3ClientEvent::StopSending { stream_id, error } => Http3Event::StopSending {
                 stream_id: stream_id.as_u64(),
                 error,
@@ -2767,7 +2779,13 @@ pub extern "C" fn neqo_http3conn_connect_udp_send_datagram(
         id,
         Instant::now(),
     ) {
-        Ok(_) => NS_OK,
+        Ok(DatagramQueueOutcome::Ok) => NS_OK,
+        Ok(DatagramQueueOutcome::MaxBufferedReached) => NS_SUCCESS_SENDING_PAUSED,
+        Ok(DatagramQueueOutcome::Overflowed { .. }) => {
+            debug_assert!(false, "should be unreachable");
+            NS_SUCCESS_SENDING_PAUSED
+        },
+        Ok(DatagramQueueOutcome::Rejected) => NS_BASE_STREAM_WOULD_BLOCK,
         Err(Http3Error::Transport(TransportError::TooMuchData)) => NS_ERROR_NOT_AVAILABLE,
         Err(_) => NS_ERROR_UNEXPECTED,
     }
