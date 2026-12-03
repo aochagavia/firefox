@@ -915,6 +915,8 @@ impl Http3Connection {
 
         let id = conn.stream_create(StreamType::BiDi)?;
         conn.stream_keep_alive(id, true)?;
+        // PROXY-BENCH EXPERIMENT: round-robin request streams.
+        conn.stream_fairness(id, true)?;
         Ok(id)
     }
 

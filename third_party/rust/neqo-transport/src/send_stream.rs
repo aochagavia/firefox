@@ -956,6 +956,14 @@ impl SendStream {
                     send_buf.has_next_bytes()
                 }
             }
+            // PROXY-BENCH EXPERIMENT: honor `retransmission_only`.
+            State::DataSent {
+                ref mut send_buf,
+                fin_sent,
+                ..
+            } if retransmission_only => {
+                             send_buf.has_next_bytes_before(self.retransmission_offset)
+            }
             State::DataSent {
                 ref mut send_buf,
                 fin_sent,
@@ -1008,6 +1016,15 @@ impl SendStream {
                 fin_sent,
                 ..
             } => {
+                // PROXY-BENCH EXPERIMENT: honor `retransmission_only`.
+                if retransmission_only {
+                    let limit = self.retransmission_offset;
+                    let (offset, slice) = send_buf.next_bytes()?;
+                    return (limit > offset).then(|| {
+                        let delta = usize::try_from(limit - offset).unwrap_or(usize::MAX);
+                        (offset, &slice[..min(delta, slice.len())])
+                    });
+                }
                 let used = send_buf.used(); // immutable first
                 let bytes = send_buf.next_bytes();
                 if bytes.is_some() {
