@@ -21,12 +21,12 @@ class NeqoHttp3Conn final {
       uint32_t aMaxTableSize, uint16_t aMaxBlockedStreams, uint64_t aMaxData,
       uint64_t aMaxStreamData, bool aVersionNegotiation, bool aWebTransport,
       const nsACString& aQlogDir, uint32_t aIdleTimeout, uint32_t aFastPto,
-      bool aPacingEnabled, NeqoHttp3Conn** aConn) {
+      bool aPacingEnabled, uint16_t aInitialMtu, NeqoHttp3Conn** aConn) {
     return neqo_http3conn_new_use_nspr_for_io(
         &aOrigin, &aAlpn, &aLocalAddr, &aRemoteAddr, aMaxTableSize,
         aMaxBlockedStreams, aMaxData, aMaxStreamData, aVersionNegotiation,
         aWebTransport, &aQlogDir, aIdleTimeout, aFastPto, aPacingEnabled,
-        (const mozilla::net::NeqoHttp3Conn**)aConn);
+        aInitialMtu, (const mozilla::net::NeqoHttp3Conn**)aConn);
   }
 
   static nsresult Init(const nsACString& aOrigin, const nsACString& aAlpn,
@@ -35,12 +35,12 @@ class NeqoHttp3Conn final {
                        uint64_t aMaxData, uint64_t aMaxStreamData,
                        bool aVersionNegotiation, bool aWebTransport,
                        const nsACString& aQlogDir, uint32_t aIdleTimeout,
-                       uint32_t aFastPto, int64_t socket, bool aPMTUDEnabled,
+                       uint32_t aFastPto, int64_t socket, uint16_t aInitialMtu,
                        NeqoHttp3Conn** aConn) {
     return neqo_http3conn_new(
         &aOrigin, &aAlpn, &aLocalAddr, &aRemoteAddr, aMaxTableSize,
         aMaxBlockedStreams, aMaxData, aMaxStreamData, aVersionNegotiation,
-        aWebTransport, &aQlogDir, aIdleTimeout, aFastPto, socket, aPMTUDEnabled,
+        aWebTransport, &aQlogDir, aIdleTimeout, aFastPto, socket, aInitialMtu,
         (const mozilla::net::NeqoHttp3Conn**)aConn);
   }
 

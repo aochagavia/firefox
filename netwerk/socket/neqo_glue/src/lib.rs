@@ -14,7 +14,7 @@ use std::{
     ffi::c_void,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    num::NonZeroUsize,
+    num::{NonZeroU16, NonZeroUsize},
     path::PathBuf,
     ptr,
     rc::Rc,
@@ -430,7 +430,7 @@ impl NeqoHttp3Conn {
         qlog_dir: &nsACString,
         idle_timeout: u32,
         fast_pto: u32,
-        pmtud_enabled: bool,
+        initial_mtu: u16,
         pacing_enabled: bool,
         socket: Option<i64>,
     ) -> Result<RefPtr<Self>, nsresult> {
@@ -522,11 +522,14 @@ impl NeqoHttp3Conn {
             }
         };
 
+        // 0 means "use neqo's default initial MTU".
+        let initial_mtu = NonZeroU16::new(initial_mtu);
+
         let pmtud_enabled =
-            // Check if PMTUD is explicitly enabled,
-            pmtud_enabled
-            // or enabled via pref,
-            || static_prefs::pref!("network.http.http3.pmtud")
+            // PMTUD would override an explicitly configured MTU,
+            initial_mtu.is_none()
+            // so only enable it via pref,
+            && static_prefs::pref!("network.http.http3.pmtud")
             // but disable PMTUD if NSPR is used (socket == None) or
             // transmitted UDP datagrams might get fragmented by the IP layer.
             && socket.as_ref().map_or(false, |s| !s.may_fragment());
@@ -565,6 +568,10 @@ impl NeqoHttp3Conn {
             .plaintext_resumption_export(static_prefs::pref!(
                 "network.ssl_tokens_cache_persistence"
             ));
+
+        if let Some(mtu) = initial_mtu {
+            params = params.initial_mtu(mtu.get().into());
+        }
 
         // 0 means "use neqo's spec-compliant default PTO scaling".
         if fast_pto > 0 {
@@ -1173,7 +1180,7 @@ pub extern "C" fn neqo_http3conn_new(
     idle_timeout: u32,
     fast_pto: u32,
     socket: i64,
-    pmtud_enabled: bool,
+    initial_mtu: u16,
     result: &mut *const NeqoHttp3Conn,
 ) -> nsresult {
     *result = ptr::null_mut();
@@ -1192,7 +1199,7 @@ pub extern "C" fn neqo_http3conn_new(
         qlog_dir,
         idle_timeout,
         fast_pto,
-        pmtud_enabled,
+        initial_mtu,
         true,
         Some(socket),
     ) {
@@ -1221,6 +1228,7 @@ pub extern "C" fn neqo_http3conn_new_use_nspr_for_io(
     idle_timeout: u32,
     fast_pto: u32,
     pacing_enabled: bool,
+    initial_mtu: u16,
     result: &mut *const NeqoHttp3Conn,
 ) -> nsresult {
     *result = ptr::null_mut();
@@ -1239,7 +1247,7 @@ pub extern "C" fn neqo_http3conn_new_use_nspr_for_io(
         qlog_dir,
         idle_timeout,
         fast_pto,
-        false,
+        initial_mtu,
         pacing_enabled,
         None,
     ) {

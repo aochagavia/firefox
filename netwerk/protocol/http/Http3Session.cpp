@@ -119,8 +119,8 @@ nsresult Http3Session::Init(nsHttpConnectionInfo* aConnInfo,
   // We track this flag for two main reasons:
   // 1. To select the correct hostname during TLS negotiation on the outer
   //    connection.
-  // 2. To explicitly enable Path MTU Discovery (PMTUD) on the outer connection,
-  //    since the outer path’s MTU must be at least as large as the inner one.
+  // 2. To use a fixed MTU on the outer connection that is large enough to
+  //    carry the inner connection's packets plus the tunnel overhead.
   bool isOuterConnection = false;
   if (!aIsInTunnel) {
     if (auto* proxyInfo = aConnInfo->ProxyInfo()) {
@@ -185,6 +185,9 @@ nsresult Http3Session::Init(nsHttpConnectionInfo* aConnInfo,
   // The outer connection of a connect-udp tunnel already paces its traffic.
   bool pacingEnabled = !aIsInTunnel;
 
+  // 0 means "use neqo's default initial MTU".
+  uint16_t initialMtu = isOuterConnection ? 1380 : aIsInTunnel ? 1280 : 0;
+
   nsresult rv;
   if (mUseNSPRForIO) {
     rv = NeqoHttp3Conn::InitUseNSPRForIO(
@@ -195,7 +198,7 @@ nsresult Http3Session::Init(nsHttpConnectionInfo* aConnInfo,
         StaticPrefs::network_http_http3_max_stream_data(),
         StaticPrefs::network_http_http3_version_negotiation_enabled(),
         mConnInfo->GetWebTransport(), gHttpHandler->Http3QlogDir(), idleTimeout,
-        fastPto, pacingEnabled, getter_AddRefs(mHttp3Connection));
+        fastPto, pacingEnabled, initialMtu, getter_AddRefs(mHttp3Connection));
   } else {
     rv = NeqoHttp3Conn::Init(
         mSocketControl->GetHostName(), alpn, selfAddr, peerAddr,
@@ -205,7 +208,7 @@ nsresult Http3Session::Init(nsHttpConnectionInfo* aConnInfo,
         StaticPrefs::network_http_http3_max_stream_data(),
         StaticPrefs::network_http_http3_version_negotiation_enabled(),
         mConnInfo->GetWebTransport(), gHttpHandler->Http3QlogDir(), idleTimeout,
-        fastPto, socket->GetFileDescriptor(), isOuterConnection,
+        fastPto, socket->GetFileDescriptor(), initialMtu,
         getter_AddRefs(mHttp3Connection));
   }
   if (NS_FAILED(rv)) {
