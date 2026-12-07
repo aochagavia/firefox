@@ -3926,8 +3926,15 @@ void nsHttpConnectionMgr::DoSpeculativeConnection(
   MOZ_ASSERT(aTrans);
 
   bool isWildcard = false;
+  // EXPERIMENT: the MASQUE proxy's wildcard entry already holds the outer
+  // HTTP/3 connection, so a speculative HTTP/3 connection to an origin behind
+  // it (e.g. Alt-Svc validation) would be skipped there and never open its
+  // connect-udp tunnel. Use the origin-specific entry instead.
+  bool prohibitWildCard = aTrans->ConnectionInfo()->IsHttp3() &&
+                          aTrans->ConnectionInfo()->IsHttp3ProxyConnection();
   ConnectionEntry* ent = GetOrCreateConnectionEntry(
-      aTrans->ConnectionInfo(), false, aTrans->Caps() & NS_HTTP_DISALLOW_SPDY,
+      aTrans->ConnectionInfo(), prohibitWildCard,
+      aTrans->Caps() & NS_HTTP_DISALLOW_SPDY,
       aTrans->Caps() & NS_HTTP_DISALLOW_HTTP3, &isWildcard);
   if (!aFetchHTTPSRR &&
       nsHttpHandler::EchConfigEnabled(aTrans->ConnectionInfo()->IsHttp3())) {

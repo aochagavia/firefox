@@ -3992,6 +3992,11 @@ pref("browser.ipProtection.features.siteInclusions", true);
 // Pref to track if the site inclusion prompt has been shown in the VPN panel
 pref("browser.ipProtection.siteInclusionPromptShown", false);
 pref("browser.ipProtection.log", false);
+// EXPERIMENT: with Happy Eyeballs for proxies, a request upgraded by Alt-Svc to
+// HTTP/3 shares a connection entry with the existing HTTP/2 connection to the
+// origin and keeps reusing it, so the inner connection never moves to HTTP/3
+// through the MASQUE (connect-udp) tunnel.
+pref("network.http.happy_eyeballs_proxy_enabled", false);
 pref("browser.ipProtection.guardian.endpoint", "https://vpn.mozilla.org/");
 pref("browser.ipProtection.added", false);
 // Pref to track whether the user has upgraded to Mozilla VPN
