@@ -406,6 +406,7 @@ export class RemoteSettingsServerlist extends IPProtectionServerlistBase {
       this.__list = IPProtectionServerlistBase.dataToList(
         await this.bucket.get()
       );
+      RemoteSettingsServerlist.#addMasqueProtocols(this.__list);
 
       this.dispatchEvent(new Event(LIST_CHANGED_EVENT));
       return true;
@@ -416,6 +417,42 @@ export class RemoteSettingsServerlist extends IPProtectionServerlistBase {
     );
 
     return this.#runningPromise;
+  }
+
+  /**
+   * EXPERIMENT: the Remote Settings list does not advertise MASQUE, although
+   * the servers support it. Puts a connect-udp entry, using the RFC 9298
+   * default template, in front of each server's HTTPS CONNECT entry so the hop
+   * to the proxy uses HTTP/3, with CONNECT as the fallback. Skipped when
+   * HTTP/3 is disabled.
+   *
+   * @param {Country[]} list
+   */
+  static #addMasqueProtocols(list) {
+    if (!Services.prefs.getBoolPref("network.http.http3.enable", false)) {
+      return;
+    }
+    for (const country of list) {
+      for (const city of country.cities) {
+        for (const server of city.servers) {
+          const connect = server.protocols.find(
+            p => p.name === "connect" && p.scheme === "https"
+          );
+          if (!connect || server.protocols.some(p => p.name === "masque")) {
+            continue;
+          }
+          server.protocols.unshift(
+            new MasqueProtocol({
+              name: "masque",
+              host: connect.host,
+              port: connect.port,
+              templateString:
+                "/.well-known/masque/udp/{target_host}/{target_port}/",
+            })
+          );
+        }
+      }
+    }
   }
 
   get bucket() {
